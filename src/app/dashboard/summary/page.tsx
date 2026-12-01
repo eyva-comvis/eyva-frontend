@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { Settings } from "lucide-react";
 import type { SessionSummary } from "@/types/session";
-import { getLastSummary, sessionsApi } from "@/services/api/sessions";
+import { getLastSummary, saveLastSummary, sessionsApi } from "@/services/api/sessions";
 import AiInsightCard from "@/components/ai/AiInsightCard";
 import {
   AnimatedCounter,
@@ -37,15 +37,31 @@ export default function SummaryPage() {
   const [showActionButtons, setShowActionButtons] = useState(false);
   const [pullVector, setPullVector] = useState({ x: 0, y: 0 });
 
+  const [reflectWarning, setReflectWarning] = useState("");
   const targetSlotRef = useRef<HTMLButtonElement | null>(null);
+  const reflectSectionRef = useRef<HTMLElement | null>(null);
+
+  const requireReflectionBeforeLeave = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+  ) => {
+    if (selectedFeeling !== null) return;
+    e.preventDefault();
+    setReflectWarning("Please choose how this session felt before leaving.");
+    reflectSectionRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+    });
+  };
 
   const handleSelectFeeling = (feeling: "good" | "okay" | "tough") => {
     // User can only choose once
     if (selectedFeeling !== null) return;
 
+    setReflectWarning("");
     setSelectedFeeling(feeling);
     setPopupPhase("entering");
     if (summary) {
+      saveLastSummary({ ...summary, reflection: feeling });
       sessionsApi.reflect(summary.session_id, feeling).catch(() => undefined);
     }
 
@@ -139,20 +155,27 @@ export default function SummaryPage() {
     if (last) {
       setSummary(last);
       setSessionTitle(last.title || "Study Session");
+      if (last.reflection) {
+        setSelectedFeeling(last.reflection);
+        setCollapseOthers(true);
+        setPopupPhase("landed");
+        setShowActionButtons(true);
+      }
       return;
     }
-    const savedConfig = localStorage.getItem("eyva_session_config");
-    if (savedConfig) {
-      try {
-        const parsed = JSON.parse(savedConfig);
-        if (parsed.title) {
-          setSessionTitle(parsed.title);
-        }
-      } catch {
-        // Use default
+
+  const savedConfig = localStorage.getItem("eyva_session_config");
+  if (savedConfig) {
+    try {
+      const parsed = JSON.parse(savedConfig);
+      if (parsed.title) {
+        setSessionTitle(parsed.title);
       }
+    } catch {
+      // Use default
     }
-  }, []);
+  }
+}, []);
 
   const yawns = summary?.yawn_count ?? 0;
   const alerts = (summary?.alert_1_count ?? 0) + (summary?.alert_2_count ?? 0);
@@ -165,7 +188,11 @@ export default function SummaryPage() {
     <div className="min-h-screen w-full bg-gradient-to-b from-[#FFFFFF] via-[#FFFEF9] to-[#FFFDF2] pl-6 pr-8 pt-6 pb-12 sm:pr-12 text-[#351080]">
       {/* TOP BAR: LOGO LEFT & AVATAR RIGHT (Exact same coordinates as Home & FocusSession) */}
       <div className="flex items-start justify-between">
-        <Link href="/dashboard/home" aria-label="EYVA Home">
+        <Link
+          href="/dashboard/home"
+          aria-label="EYVA Home"
+          onClick={requireReflectionBeforeLeave}
+        >
           <Image
             src="/images/eyva_icon.svg"
             alt="EYVA Smart Study Companion"
@@ -179,6 +206,7 @@ export default function SummaryPage() {
         <Link
           href="/dashboard/profile"
           aria-label="Edit Profile"
+          onClick={requireReflectionBeforeLeave}
           className="relative inline-block transition-transform hover:scale-105"
         >
           <div className="h-[38px] w-[38px] overflow-hidden rounded-full border-2 border-[#351080] bg-[#F9E8FF]">
@@ -269,14 +297,19 @@ export default function SummaryPage() {
                   {sessionTitle}
                 </div>
                 <div className="mt-0.5 text-[10.5px] text-[#7B728E]">
-                  {(summary?.end_reason && END_REASON_TEXT[summary.end_reason]) || "Session ended by you"}
+                  {(summary?.end_reason &&
+                    END_REASON_TEXT[summary.end_reason]) ||
+                    "Session ended by you"}
                   {summary ? ` · ${focusMinutes} min focused` : ""}
                 </div>
                 {summary && (
                   <div className="mt-0.5 text-[10px] text-[#9A90AD] tabular-nums">
-                    {summary.blink_count} blink{summary.blink_count === 1 ? "" : "s"} ·{" "}
-                    {summary.eye_closure_count} long eye closure{summary.eye_closure_count === 1 ? "" : "s"} · about{" "}
-                    {Math.round(summary.estimated_drowsy_seconds / 60)} min with signs of drowsiness
+                    {summary.blink_count} blink
+                    {summary.blink_count === 1 ? "" : "s"} ·{" "}
+                    {summary.eye_closure_count} long eye closure
+                    {summary.eye_closure_count === 1 ? "" : "s"} · about{" "}
+                    {Math.round(summary.estimated_drowsy_seconds / 60)} min with
+                    signs of drowsiness
                   </div>
                 )}
               </div>
@@ -446,7 +479,14 @@ export default function SummaryPage() {
 
         {/* 3. A MOMENT TO REFLECT CARD */}
         <StaggerItem>
-          <section className="flex flex-col justify-between gap-4 rounded-[16px] border border-[#EAE4F3] bg-white px-6 py-4 shadow-[0_4px_14px_rgba(45,10,115,0.06)] sm:flex-row sm:items-center">
+          <section
+            ref={reflectSectionRef}
+            className={`flex flex-col justify-between gap-4 rounded-[16px] border bg-white px-6 py-4 shadow-[0_4px_14px_rgba(45,10,115,0.06)] transition-all duration-200 sm:flex-row sm:items-center ${
+              reflectWarning
+                ? "border-[#9F3D69] ring-2 ring-[#9F3D69]/20"
+                : "border-[#EAE4F3]"
+            }`}
+          >
             <div>
               <div className="text-[9px] font-semibold tracking-[0.06em] text-[#7B728E] uppercase">
                 A MOMENT TO REFLECT
@@ -457,6 +497,14 @@ export default function SummaryPage() {
               <div className="mt-0.5 text-[10.5px] text-[#7B728E]">
                 This is just for your own reflection. No right or wrong answer.
               </div>
+              {reflectWarning && (
+                <p
+                  role="alert"
+                  className="m-0 mt-1.5 text-[10.5px] font-semibold text-[#9F3D69]"
+                >
+                  {reflectWarning}
+                </p>
+              )}
             </div>
 
             {/* Feeling Options: Good, Okay, Tough */}
