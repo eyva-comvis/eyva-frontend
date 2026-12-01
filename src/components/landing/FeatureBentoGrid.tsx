@@ -86,13 +86,21 @@ const ALERT_STAGES = [
 ] as const;
 
 const VOICE_SAMPLES = [
-  { id: "face_detected" as const, label: "Focused", text: VOICE_PHRASES.face_detected },
+  {
+    id: "face_detected" as const,
+    label: "Focused",
+    text: VOICE_PHRASES.face_detected,
+  },
   {
     id: "possible_drowsiness" as const,
     label: "Sleepy cue",
     text: VOICE_PHRASES.possible_drowsiness,
   },
-  { id: "alert2" as const, label: "Break prompt", text: VOICE_PHRASES.alert2 },
+  {
+    id: "alert2" as const,
+    label: "Alert chime",
+    text: "Two-tone tinung-tinung chime repeats gently until you choose to refocus, take a break, or end.",
+  },
 ];
 
 export default function FeatureBentoGrid() {
@@ -489,7 +497,8 @@ export default function FeatureBentoGrid() {
                             : "border border-white/85 bg-white/75 !text-[#351080] hover:bg-white"
                         }`}
                       >
-                        Speak: {sample.label}
+                        {sample.id === "alert2" ? "Play" : "Speak"}:{" "}
+                        {sample.label}
                       </button>
                     );
                   })}

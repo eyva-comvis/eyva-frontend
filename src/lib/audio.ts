@@ -38,6 +38,46 @@ const PREFERRED_VOICE_PATTERNS: RegExp[] = [
   /microsoft\s+(aria|jenny|zira|hazel)/i,
 ];
 
+const ALERT_TINUNG_CONFIG: Record<
+  1 | 2,
+  {
+    tiFreq: number;
+    nungFreq: number;
+    tiDuration: number;
+    nungOffset: number;
+    nungDuration: number;
+    gain: number;
+    overtoneGain: number;
+    intervalMs: number;
+  }
+> = {
+  1: {
+    tiFreq: 783.99, // G5 ("ti-")
+    nungFreq: 587.33, // D5 ("-nung")
+    tiDuration: 0.19,
+    nungOffset: 0.2,
+    nungDuration: 0.34,
+    gain: 0.22,
+    overtoneGain: 0.035,
+    intervalMs: 1200,
+  },
+  2: {
+    tiFreq: 880.0, // A5 ("ti-")
+    nungFreq: 659.25, // E5 ("-nung")
+    tiDuration: 0.17,
+    nungOffset: 0.18,
+    nungDuration: 0.3,
+    gain: 0.26,
+    overtoneGain: 0.045,
+    intervalMs: 900,
+  },
+};
+
+let alertLoopTimer: ReturnType<typeof setInterval> | null = null;
+let alertLoopSeq = 0;
+let alertLoopLevel: 1 | 2 | null = null;
+const activeAlertNodes = new Set<{ osc: OscillatorNode; gain: GainNode }>();
+
 let ctx: AudioContext | null = null;
 let duckHandler: ((ms: number) => void) | null = null;
 let unduckHandler: (() => void) | null = null;
@@ -154,6 +194,94 @@ async function ensureRunning(): Promise<AudioContext | null> {
   return c.state === "running" ? c : null;
 }
 
+function stopActiveAlertNodes(): void {
+  if (activeAlertNodes.size === 0) return;
+  const now = ctx?.currentTime ?? 0;
+  for (const entry of activeAlertNodes) {
+    try {
+      entry.gain.gain.cancelScheduledValues(now);
+      entry.gain.gain.setValueAtTime(
+        Math.max(entry.gain.gain.value, 0.0001),
+        now,
+      );
+      entry.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.025);
+      entry.osc.stop(now + 0.03);
+    } catch {
+      // node mungkin sudah berhenti
+    }
+  }
+  activeAlertNodes.clear();
+}
+
+function scheduleWarmChimeNote(
+  c: AudioContext,
+  startAt: number,
+  freq: number,
+  duration: number,
+  gain: number,
+  overtoneGain: number,
+  trackNode = false,
+): void {
+  const osc = c.createOscillator();
+  const env = c.createGain();
+  osc.type = "sine";
+  osc.frequency.setValueAtTime(freq, startAt);
+  env.gain.setValueAtTime(0.0001, startAt);
+  env.gain.exponentialRampToValueAtTime(gain, startAt + 0.012);
+  env.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+  osc.connect(env).connect(c.destination);
+  osc.start(startAt);
+  osc.stop(startAt + duration + 0.02);
+
+  const overtone = c.createOscillator();
+  const overtoneEnv = c.createGain();
+  const overtoneDur = Math.max(0.08, duration * 0.48);
+  overtone.type = "triangle";
+  overtone.frequency.setValueAtTime(freq * 2, startAt);
+  overtoneEnv.gain.setValueAtTime(0.0001, startAt);
+  overtoneEnv.gain.exponentialRampToValueAtTime(overtoneGain, startAt + 0.01);
+  overtoneEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + overtoneDur);
+  overtone.connect(overtoneEnv).connect(c.destination);
+  overtone.start(startAt);
+  overtone.stop(startAt + overtoneDur + 0.02);
+
+  if (trackNode) {
+    const mainEntry = { osc, gain: env };
+    const overtoneEntry = { osc: overtone, gain: overtoneEnv };
+    activeAlertNodes.add(mainEntry);
+    activeAlertNodes.add(overtoneEntry);
+    osc.onended = () => activeAlertNodes.delete(mainEntry);
+    overtone.onended = () => activeAlertNodes.delete(overtoneEntry);
+  }
+}
+
+function scheduleTinungCycle(
+  c: AudioContext,
+  level: 1 | 2,
+  trackNodes = false,
+): void {
+  const cfg = ALERT_TINUNG_CONFIG[level];
+  const now = c.currentTime + 0.01;
+  scheduleWarmChimeNote(
+    c,
+    now,
+    cfg.tiFreq,
+    cfg.tiDuration,
+    cfg.gain,
+    cfg.overtoneGain,
+    trackNodes,
+  );
+  scheduleWarmChimeNote(
+    c,
+    now + cfg.nungOffset,
+    cfg.nungFreq,
+    cfg.nungDuration,
+    cfg.gain * 0.96,
+    cfg.overtoneGain * 0.85,
+    trackNodes,
+  );
+}
+
 /** Daftarkan callback untuk mengecilkan & mengembalikan volume musik latar saat vokal berbicara. */
 export function setAudioDuckHandler(
   fn: ((ms: number) => void) | null,
@@ -163,9 +291,61 @@ export function setAudioDuckHandler(
   unduckHandler = onEnd ?? null;
 }
 
-/** Hentikan seluruh vokal/rekaman yang sedang berbicara dan pulihkan volume musik latar. */
+export function stopAlertLoop(): void {
+  alertLoopSeq += 1;
+  if (alertLoopTimer !== null) {
+    clearInterval(alertLoopTimer);
+    alertLoopTimer = null;
+  }
+  const wasRunning = alertLoopLevel !== null;
+  alertLoopLevel = null;
+  stopActiveAlertNodes();
+  if (wasRunning) {
+    activePriority = 0;
+    endDuck();
+  }
+}
+
+export async function startAlertLoop(level: 1 | 2 = 1): Promise<boolean> {
+  stopVoice();
+  const seq = ++alertLoopSeq;
+  alertLoopLevel = level;
+  activePriority = level === 2 ? CUE_PRIORITY.alert2 : CUE_PRIORITY.alert1;
+
+  const c = await ensureRunning();
+  if (!c || seq !== alertLoopSeq) {
+    if (seq === alertLoopSeq) {
+      alertLoopLevel = null;
+      activePriority = 0;
+    }
+    return false;
+  }
+
+  const { intervalMs } = ALERT_TINUNG_CONFIG[level];
+  beginDuck(intervalMs + 800);
+  scheduleTinungCycle(c, level, true);
+
+  alertLoopTimer = setInterval(() => {
+    if (seq !== alertLoopSeq) {
+      if (alertLoopTimer !== null) {
+        clearInterval(alertLoopTimer);
+        alertLoopTimer = null;
+      }
+      return;
+    }
+    if (c.state === "suspended") void c.resume();
+    if (c.state !== "running") return;
+    beginDuck(intervalMs + 800);
+    scheduleTinungCycle(c, level, true);
+  }, intervalMs);
+
+  return true;
+}
+
+/** Hentikan seluruh vokal/rekaman serta loop peringatan yang sedang aktif dan pulihkan volume musik latar. */
 export function stopVoice(): void {
   playSeq += 1;
+  stopAlertLoop();
   activePriority = 0;
 
   if (activeAudioEl) {
@@ -371,9 +551,9 @@ async function playFallbackChime(cue: VoiceCueId): Promise<boolean> {
     scheduleFallbackTone(c, now, 329.63, 0.18, 0.09);
     scheduleFallbackTone(c, now + 0.12, 261.63, 0.22, 0.09);
   } else if (cue === "alert2") {
-    for (let i = 0; i < 3; i++) {
-      scheduleFallbackTone(c, now + i * 0.28, 784, 0.22, 0.16);
-    }
+    scheduleTinungCycle(c, 2, false);
+  } else if (cue === "alert1") {
+    scheduleTinungCycle(c, 1, false);
   } else {
     scheduleFallbackTone(c, now, 587.33, 0.24, 0.13);
   }
@@ -383,16 +563,17 @@ async function playFallbackChime(cue: VoiceCueId): Promise<boolean> {
 async function speakCue(cue: VoiceCueId): Promise<boolean> {
   const priority = CUE_PRIORITY[cue];
   const isSpeakingNow =
+    alertLoopLevel !== null ||
     activeAudioEl !== null ||
     activeUtterance !== null ||
     (hasSpeechSupport() && window.speechSynthesis.speaking);
 
   // Jangan potong peringatan prioritas tinggi (alert1 / alert2) dengan status rutin
-  if (isSpeakingNow && priority < activePriority) {
+  if (isSpeakingNow && (alertLoopLevel !== null || priority < activePriority)) {
     return false;
   }
 
-  // Batalkan vokal sebelumnya sebelum memutar cue baru (terutama alert1/alert2 agar tidak menumpuk)
+  // Batalkan vokal sebelumnya sebelum memutar cue baru agar tidak menumpuk
   stopVoice();
   const seq = ++playSeq;
 
@@ -413,6 +594,12 @@ export async function playStatusSound(cue: CameraSoundCue): Promise<boolean> {
 }
 
 /** Suara vokal peringatan bertingkat: level 1 (refocus) & level 2 (ajak istirahat pendek). */
+/** Putar satu siklus nada peringatan "tinung-tinung" (untuk preview/audisi satu kali). */
 export async function playAlert(level: 1 | 2 = 1): Promise<boolean> {
-  return speakCue(level === 2 ? "alert2" : "alert1");
+  stopVoice();
+  const c = await ensureRunning();
+  if (!c) return false;
+  beginDuck(1200);
+  scheduleTinungCycle(c, level, true);
+  return true;
 }

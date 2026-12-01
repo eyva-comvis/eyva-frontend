@@ -25,8 +25,9 @@ import SpotifyPicker from "@/components/music/SpotifyPicker";
 import { EyvaErrorView } from "@/components/ui/EyvaStateView";
 import { useFocusMonitor } from "@/hooks/useFocusMonitor";
 import {
-  playAlert,
   playStatusSound,
+  startAlertLoop,
+  stopAlertLoop,
   stopVoice,
   unlockAudio,
   type CameraSoundCue,
@@ -80,7 +81,8 @@ export default function FocusSessionPage() {
   const [isPaused, setIsPaused] = useState(false);
   const [soundtrack, setSoundtrack] = useState<SoundtrackName>("Soft Piano");
   const [musicSource, setMusicSource] = useState<MusicSource>("builtin");
-  const [spotifyItem, setSpotifyItem] = useState<SpotifyItem>(DEFAULT_SPOTIFY_ITEM);
+  const [spotifyItem, setSpotifyItem] =
+    useState<SpotifyItem>(DEFAULT_SPOTIFY_ITEM);
   const [isSpotifyPlaying, setIsSpotifyPlaying] = useState(false);
   const [showSpotifyPicker, setShowSpotifyPicker] = useState(false);
   const [isMusicPlaying, setIsMusicPlaying] = useState(true);
@@ -88,11 +90,11 @@ export default function FocusSessionPage() {
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const spotifyPlayerRef = useRef<SpotifyEmbedHandle | null>(null);
   const [barHeights, setBarHeights] = useState<number[]>(() =>
-    WAVEFORM_HEIGHTS.map(() => 6)
+    WAVEFORM_HEIGHTS.map(() => 6),
   );
   const [cameraConnected, setCameraConnected] = useState(true);
   const [activeAlert, setActiveAlert] = useState<null | "alert1" | "alert2">(
-    null
+    null,
   );
   const [breakMinutes, setBreakMinutes] = useState(5);
   const [isTransitioningBreak, setIsTransitioningBreak] = useState(false);
@@ -103,7 +105,9 @@ export default function FocusSessionPage() {
   useEffect(() => {
     sessionsApi
       .list(100)
-      .then(({ items }) => setSessionNumber(String(Math.max(items.length, 1)).padStart(2, "0")))
+      .then(({ items }) =>
+        setSessionNumber(String(Math.max(items.length, 1)).padStart(2, "0")),
+      )
       .catch(() => undefined);
   }, []);
 
@@ -115,7 +119,7 @@ export default function FocusSessionPage() {
       activeAlert === null &&
       !isEnding &&
       !isTransitioningBreak,
-    () => router.replace("/dashboard/home")
+    () => router.replace("/dashboard/home"),
   );
 
   const isMutedRef = useRef(isMuted);
@@ -145,9 +149,8 @@ export default function FocusSessionPage() {
     musicSource === "spotify" ? isSpotifyPlaying && !isPaused : isMusicAudible;
 
   const confirmedCueRef = useRef<CameraSoundCue | null>(null);
-  const lastPlayedAtRef = useRef<Partial<Record<CameraSoundCue | "alert1" | "alert2", number>>>({});
+  const lastPlayedAtRef = useRef<Partial<Record<CameraSoundCue, number>>>({});
   const faceLostTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const playedAlertIdRef = useRef<string | null>(null);
 
   // Buka izin WebAudio pada interaksi pengguna pertama & hentikan musik saat halaman ditutup
   useEffect(() => {
@@ -198,7 +201,7 @@ export default function FocusSessionPage() {
   useEffect(() => {
     setEnergized(
       monitor.status === "POSSIBLE_DROWSINESS" ||
-        monitor.status === "DROWSY_NEED_REST"
+        monitor.status === "DROWSY_NEED_REST",
     );
   }, [monitor.status]);
 
@@ -226,9 +229,10 @@ export default function FocusSessionPage() {
         setBarHeights(
           WAVEFORM_HEIGHTS.map((base, idx) => {
             const energy = levels[idx] ?? 0;
-            const target = 6 + Math.round(energy * 22 + (base / 28) * 7 * (0.35 + energy));
+            const target =
+              6 + Math.round(energy * 22 + (base / 28) * 7 * (0.35 + energy));
             return Math.min(30, Math.max(6, target));
-          })
+          }),
         );
       }
       rafId = requestAnimationFrame(loop);
@@ -237,29 +241,36 @@ export default function FocusSessionPage() {
     return () => cancelAnimationFrame(rafId);
   }, [isMusicAudible]);
 
-  // Alert dari model kantuk -> tampilkan modal & bunyikan SFX peringatan
+  // Alert dari model kantuk -> tampilkan modal
   useEffect(() => {
     if (!monitor.alert) return;
-    localStorage.setItem("eyva_focus_remaining_seconds", String(secondsLeftRef.current));
+    localStorage.setItem(
+      "eyva_focus_remaining_seconds",
+      String(secondsLeftRef.current),
+    );
     setActiveAlert(monitor.alert.level === 1 ? "alert1" : "alert2");
-
-    if (playedAlertIdRef.current !== monitor.alert.id) {
-      playedAlertIdRef.current = monitor.alert.id;
-      if (!isMutedRef.current && voiceEnabledRef.current) {
-        const now = Date.now();
-        if (monitor.alert.level === 2) {
-          lastPlayedAtRef.current.alert2 = now;
-          void playAlert(2);
-        } else {
-          const lastAlert1 = lastPlayedAtRef.current.alert1 ?? 0;
-          if (now - lastAlert1 >= 4500) {
-            lastPlayedAtRef.current.alert1 = now;
-            void playAlert(1);
-          }
-        }
-      }
-    }
   }, [monitor.alert]);
+
+  // Bunyikan nada "tinung-tinung" nonstop selama modal alert terbuka hingga pengguna membuat keputusan
+  useEffect(() => {
+    if (
+      !activeAlert ||
+      isMuted ||
+      !voiceEnabled ||
+      isEnding ||
+      isTransitioningBreak
+    ) {
+      stopAlertLoop();
+      return;
+    }
+
+    const level: 1 | 2 = activeAlert === "alert2" ? 2 : 1;
+    void startAlertLoop(level);
+
+    return () => {
+      stopAlertLoop();
+    };
+  }, [activeAlert, isMuted, voiceEnabled, isEnding, isTransitioningBreak]);
 
   // Vokal suara manusia saat status kamera berubah (hanya pada transisi, dengan debounce & cooldown)
   useEffect(() => {
@@ -305,9 +316,8 @@ export default function FocusSessionPage() {
       const last = lastPlayedAtRef.current[cue] ?? 0;
       if (now - last < SFX_COOLDOWN_MS[cue]) return;
       lastPlayedAtRef.current[cue] = now;
-      if (cue === "drowsy") {
-        lastPlayedAtRef.current.alert1 = now;
-      }
+      lastPlayedAtRef.current[cue] = now;
+      void playStatusSound(cue);
       void playStatusSound(cue);
     };
 
@@ -362,7 +372,10 @@ export default function FocusSessionPage() {
         if (parsed.soundtrack) {
           setSoundtrack(normalizeSoundtrack(parsed.soundtrack));
         }
-        if (parsed.musicSource === "spotify" || parsed.musicSource === "builtin") {
+        if (
+          parsed.musicSource === "spotify" ||
+          parsed.musicSource === "builtin"
+        ) {
           setMusicSource(parsed.musicSource);
         }
         const restoredSpotify = sanitizeSpotifyItem(parsed.spotifyItem);
@@ -386,7 +399,11 @@ export default function FocusSessionPage() {
     }
 
     const savedTotal = localStorage.getItem("eyva_focus_total_seconds");
-    if (savedTotal !== null && !Number.isNaN(Number(savedTotal)) && Number(savedTotal) > 0) {
+    if (
+      savedTotal !== null &&
+      !Number.isNaN(Number(savedTotal)) &&
+      Number(savedTotal) > 0
+    ) {
       configuredTotalSecs = Number(savedTotal);
     }
     setTotalSeconds(configuredTotalSecs);
@@ -405,11 +422,11 @@ export default function FocusSessionPage() {
       setSecondsLeft(configuredTotalSecs);
       localStorage.setItem(
         "eyva_focus_remaining_seconds",
-        String(configuredTotalSecs)
+        String(configuredTotalSecs),
       );
       localStorage.setItem(
         "eyva_focus_total_seconds",
-        String(configuredTotalSecs)
+        String(configuredTotalSecs),
       );
     }
     setIsHydrated(true);
@@ -508,7 +525,10 @@ export default function FocusSessionPage() {
     try {
       const raw = localStorage.getItem("eyva_session_config");
       const current = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-      localStorage.setItem("eyva_session_config", JSON.stringify({ ...current, ...patch }));
+      localStorage.setItem(
+        "eyva_session_config",
+        JSON.stringify({ ...current, ...patch }),
+      );
     } catch {
       // abaikan bila localStorage tidak tersedia
     }
@@ -614,7 +634,7 @@ export default function FocusSessionPage() {
       await monitor.chooseReset();
       localStorage.setItem(
         "eyva_focus_remaining_seconds",
-        String(secondsLeftRef.current)
+        String(secondsLeftRef.current),
       );
       localStorage.setItem("eyva_focus_total_seconds", String(totalSeconds));
       monitor.startResetBreak();
@@ -650,7 +670,10 @@ export default function FocusSessionPage() {
     monitor.setPaused(next);
   };
 
-  const statusLabel = (status: DrowsinessStatus | null, face: boolean): string => {
+  const statusLabel = (
+    status: DrowsinessStatus | null,
+    face: boolean,
+  ): string => {
     if (!cameraConnected) return "Camera is off · detection paused";
     if (!monitor.ready) return "Preparing your session…";
     if (isPaused) return "Paused";
@@ -667,7 +690,7 @@ export default function FocusSessionPage() {
   const formattedSeconds = String(seconds).padStart(2, "0");
   const focusedMinutes = Math.max(
     0,
-    Math.floor((totalSeconds - secondsLeft) / 60)
+    Math.floor((totalSeconds - secondsLeft) / 60),
   );
 
   // Progress ratio (0 to 1) & SVG arc calculation for circular timer ring
@@ -741,7 +764,9 @@ export default function FocusSessionPage() {
             <span className="inline-flex h-[8px] w-[8px] items-center justify-center rounded-full bg-[#FFF238]">
               <span className="h-[4px] w-[4px] rounded-full bg-[#FF5A36]" />
             </span>
-            <span>{monitor.ready ? "FOCUS MODE IS ON" : "PREPARING SESSION"}</span>
+            <span>
+              {monitor.ready ? "FOCUS MODE IS ON" : "PREPARING SESSION"}
+            </span>
           </div>
           <h1 className="m-0 mt-1 text-[30px] font-bold tracking-tight text-[#2A1163]">
             {monitor.ready
@@ -765,14 +790,19 @@ export default function FocusSessionPage() {
                     Taking longer than usual to connect
                   </div>
                   <div className="mt-0.5 text-[11px] text-[#5A5070]">
-                    The Eyva server hasn&apos;t responded after 10 seconds. Check your connection or try again.
+                    The Eyva server hasn&apos;t responded after 10 seconds.
+                    Check your connection or try again.
                   </div>
                 </div>
                 <div className="flex items-center gap-2.5">
                   <button
                     type="button"
                     onClick={monitor.retryInit}
-                    style={{ color: "#FFFFFF", fontWeight: 700, fontSize: "11.5px" }}
+                    style={{
+                      color: "#FFFFFF",
+                      fontWeight: 700,
+                      fontSize: "11.5px",
+                    }}
                     className="inline-flex h-[36px] items-center gap-1.5 rounded-[10px] border-0 bg-[#351080] px-4 text-[11.5px] !font-bold !text-white transition-[background-color,transform] duration-150 hover:bg-[#43189E] enabled:active:scale-[0.96]"
                   >
                     <RefreshCw size={13} strokeWidth={2.3} />
@@ -780,7 +810,11 @@ export default function FocusSessionPage() {
                   </button>
                   <Link
                     href="/dashboard/home"
-                    style={{ color: "#351080", fontWeight: 700, fontSize: "11.5px" }}
+                    style={{
+                      color: "#351080",
+                      fontWeight: 700,
+                      fontSize: "11.5px",
+                    }}
                     className="inline-flex h-[36px] items-center rounded-[10px] border border-[#DDD3F2] bg-white px-3.5 text-[11.5px] !font-bold !text-[#351080] transition-[background-color,transform] duration-150 hover:bg-[#F2ECFF] active:scale-[0.96]"
                   >
                     Back to Home
@@ -853,505 +887,554 @@ export default function FocusSessionPage() {
                 className="mx-auto mb-5 flex max-w-[980px] flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#F5DCE6] bg-[#FDF2F6] px-5 py-3 text-[11.5px] font-medium text-[#9F3D69]"
               >
                 <span>{monitor.error}</span>
-                <Link href="/dashboard/home" className="font-bold !text-[#9F3D69] underline">
+                <Link
+                  href="/dashboard/home"
+                  className="font-bold !text-[#9F3D69] underline"
+                >
                   Back to Home
                 </Link>
               </div>
             )}
             {!cameraConnected && (
               <div className="mx-auto mb-5 max-w-[980px] rounded-[14px] border border-[#EAE4F3] bg-[#FAF8FF] px-5 py-3 text-[11.5px] text-[#5A5070]">
-                Eyva can&apos;t see your camera, so drowsiness detection is off. Allow camera access in your browser and reload this page to turn it on.
+                Eyva can&apos;t see your camera, so drowsiness detection is off.
+                Allow camera access in your browser and reload this page to turn
+                it on.
               </div>
             )}
 
             {/* MAIN TWO-COLUMN GRID */}
             <div className="mx-auto grid max-w-[980px] grid-cols-1 gap-6 lg:grid-cols-2">
-          {/* LEFT CARD: PURPLE TIMER CARD */}
-          <section className="flex flex-col justify-between rounded-[20px] bg-[#2D0A73] p-7 text-white shadow-[0_10px_30px_rgba(45,10,115,0.16)]">
-            {/* Card Top Row */}
-            <div className="flex items-center justify-between">
-              <span
-                style={{ color: "#2D0A73", fontWeight: 700, fontSize: "10px" }}
-                className="inline-flex items-center rounded-full bg-[#FFF238] px-4 py-1.5 text-[10px] !font-bold !text-[#2D0A73]"
-              >
-                Stay in your flow
-              </span>
-
-              <span className="text-[10px] font-semibold tracking-[0.08em] text-white/60 uppercase">
-                SESSION {sessionNumber}
-              </span>
-            </div>
-
-            {/* Circular Timer */}
-            <div className="my-8 flex flex-col items-center justify-center">
-              <div className="relative flex h-[236px] w-[236px] items-center justify-center rounded-full p-[9px]">
-                {/* Soft breathing halo while actively focusing */}
-                {monitor.ready &&
-                  !isPaused &&
-                  activeAlert === null &&
-                  !prefersReduced && (
-                    <motion.span
-                      aria-hidden="true"
-                      animate={{
-                        scale: [1, 1.055, 1],
-                        opacity: [0.16, 0.36, 0.16],
-                      }}
-                      transition={{
-                        duration: 4.2,
-                        repeat: Infinity,
-                        ease: "easeInOut",
-                      }}
-                      className="pointer-events-none absolute -inset-2.5 rounded-full border-2 border-[#FFF238]/65"
-                    />
-                  )}
-
-                {/* Animated SVG Progress Ring */}
-                <svg
-                  className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
-                  viewBox="0 0 236 236"
-                >
-                  {/* Base Track Ring */}
-                  <circle
-                    cx="118"
-                    cy="118"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="#684FA1"
-                    strokeWidth="9"
-                  />
-                  {/* Yellow Progress Ring that grows as time elapses */}
-                  <circle
-                    cx="118"
-                    cy="118"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="#FFF238"
-                    strokeWidth="9"
-                    strokeDasharray={ringCircumference}
-                    strokeDashoffset={strokeDashoffset}
-                    strokeLinecap="butt"
-                    className="transition-[stroke-dashoffset] duration-1000 ease-linear"
-                  />
-                </svg>
-
-                {/* Initial Top Yellow Tick (so even at 0s elapsed the yellow start mark is visible) */}
-                <span className="pointer-events-none absolute top-0 left-1/2 h-[9px] w-[6px] -translate-x-1/2 bg-[#FFF238]" />
-
-                {/* White Inner Circle */}
-                <div className="relative z-10 flex h-full w-full flex-col items-center justify-center rounded-full bg-white text-center">
-                  <span className="text-[9.5px] font-semibold tracking-[0.06em] text-[#8F82AA] uppercase">
-                    TIME TO FOCUS
-                  </span>
-                  <strong className="my-2 text-[44px] font-extrabold leading-none tracking-tight text-[#4D3382] tabular-nums">
-                    {formattedMinutes} : {formattedSeconds}
-                  </strong>
-                  <span className="text-[10px] font-medium text-[#8F82AA]">
-                    minutes of me-time
-                  </span>
-                </div>
-              </div>
-
-              {/* Pause & End Session Buttons */}
-              <div className="mt-8 flex items-center justify-center gap-3.5">
-                <button
-                  type="button"
-                  onClick={togglePause}
-                  disabled={!monitor.ready || isEnding}
-                  style={{
-                    color: "#5C438E",
-                    fontWeight: 700,
-                    fontSize: "11px",
-                  }}
-                  className="flex h-[38px] min-w-[92px] items-center justify-center gap-2 rounded-[10px] border-0 bg-white px-4 text-[11px] !font-bold !text-[#5C438E] shadow-xs transition-[background-color,transform] duration-150 hover:bg-[#F7F4FC] motion-safe:enabled:active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFF238]"
-                >
-                  <span className="text-[10px] tracking-tighter">
-                    {isPaused ? "▶" : "❚❚"}
-                  </span>
-                  <span>{isPaused ? "Resume" : "Pause"}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleEndSession}
-                  disabled={isEnding}
-                  style={{
-                    color: "#A34870",
-                    fontWeight: 700,
-                    fontSize: "11px",
-                  }}
-                  className="flex h-[38px] min-w-[92px] items-center justify-center rounded-[10px] border-0 bg-[#FDF0F5] px-4 text-[11px] !font-bold !text-[#A34870] shadow-xs transition-[background-color,transform] duration-150 hover:bg-[#FBE4EE] motion-safe:enabled:active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFF238]"
-                >
-                  {isEnding ? "Ending…" : "End session"}
-                </button>
-              </div>
-            </div>
-
-            {/* Card Bottom Row */}
-            <div className="flex items-center justify-between border-t border-white/20 pt-3.5 text-[10px] text-white/80">
-              <span>{focusedMinutes} min focused</span>
-              <span className="inline-flex items-center gap-1.5">
-                <Music size={11} />
-                <span>
-                  {musicSource === "spotify"
-                    ? isAnyMusicActive
-                      ? "Spotify on"
-                      : "Spotify ready"
-                    : isAnyMusicActive
-                      ? "Music on"
-                      : "Music off"}
-                </span>
-              </span>
-            </div>
-          </section>
-
-          {/* RIGHT COLUMN: CAMERA CARD + MUSIC CARD */}
-          <div className="flex flex-col gap-6">
-            {/* TOP RIGHT CARD: FOCUS CHECK-IN (WEBCAM) */}
-            <section className="rounded-[20px] border border-[#EAE4F3] bg-white p-6 shadow-[0_6px_24px_rgba(45,10,115,0.06)]">
-              {/* Header Row */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[10px] bg-[#FFF238] text-[#351080]">
-                    <Activity size={18} strokeWidth={2.2} />
-                  </div>
-                  <div>
-                    <div className="text-[12px] font-bold text-[#2A1163]">
-                      Focus check-in
-                    </div>
-                    <div className="text-[10px] text-[#7B728E]">
-                      Webcam monitoring preview
-                    </div>
-                  </div>
-                </div>
-
-                {/* Live drowsiness status + Voice cue toggle */}
-                <div className="flex items-center gap-1.5">
+              {/* LEFT CARD: PURPLE TIMER CARD */}
+              <section className="flex flex-col justify-between rounded-[20px] bg-[#2D0A73] p-7 text-white shadow-[0_10px_30px_rgba(45,10,115,0.16)]">
+                {/* Card Top Row */}
+                <div className="flex items-center justify-between">
                   <span
-                    role="status"
-                    className={`inline-flex overflow-hidden rounded-[8px] px-2.5 py-1.5 text-[9px] font-bold transition-colors duration-200 ${
-                      monitor.status === "DROWSY_NEED_REST" || monitor.status === "POSSIBLE_DROWSINESS"
-                        ? "bg-[#FDF0F5] text-[#A34870]"
-                        : "bg-[#F2ECFF] text-[#2A1163]"
-                    }`}
+                    style={{
+                      color: "#2D0A73",
+                      fontWeight: 700,
+                      fontSize: "10px",
+                    }}
+                    className="inline-flex items-center rounded-full bg-[#FFF238] px-4 py-1.5 text-[10px] !font-bold !text-[#2D0A73]"
                   >
-                    <AnimatePresence mode="wait" initial={false}>
-                      <motion.span
-                        key={statusLabel(monitor.status, monitor.faceDetected)}
-                        initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 3 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -3 }}
-                        transition={{ duration: 0.16, ease: EYVA_EASE }}
-                      >
-                        {statusLabel(monitor.status, monitor.faceDetected)}
-                      </motion.span>
-                    </AnimatePresence>
+                    Stay in your flow
                   </span>
 
-                  <button
-                    type="button"
-                    onClick={handleToggleVoice}
-                    aria-pressed={voiceEnabled && !isMuted}
-                    aria-label={
-                      voiceEnabled && !isMuted
-                        ? "Mute voice status cues"
-                        : "Enable voice status cues"
-                    }
-                    title={
-                      voiceEnabled && !isMuted
-                        ? "Voice cues on (click to mute voice)"
-                        : "Voice cues muted (click to enable)"
-                    }
-                    className={`inline-flex h-[27px] items-center gap-1 rounded-[8px] border px-2 text-[9px] font-bold transition-[background-color,border-color,color,transform] duration-150 motion-safe:enabled:active:scale-[0.96] ${
-                      voiceEnabled && !isMuted
-                        ? "border-[#DDD3F2] bg-[#F7F3FF] text-[#351080] hover:bg-[#EDE4FF]"
-                        : "border-[#E5DFEE] bg-white text-[#8E83A5] hover:bg-[#FAF8FF]"
-                    }`}
-                  >
-                    {voiceEnabled && !isMuted ? (
-                      <Volume2 size={12} strokeWidth={2.2} aria-hidden="true" />
-                    ) : (
-                      <VolumeX size={12} strokeWidth={2.2} aria-hidden="true" />
-                    )}
-                    <span>{voiceEnabled && !isMuted ? "Voice on" : "Voice off"}</span>
-                  </button>
+                  <span className="text-[10px] font-semibold tracking-[0.08em] text-white/60 uppercase">
+                    SESSION {sessionNumber}
+                  </span>
                 </div>
-              </div>
 
-              {/* Lavender Outer Frame + Black Camera Box */}
-              <div className="mt-4 rounded-[16px] bg-[#F2ECFF] p-4">
-                <div className="relative h-[185px] w-full overflow-hidden rounded-[12px] bg-black">
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className="h-full w-full object-cover -scale-x-100"
-                  />
+                {/* Circular Timer */}
+                <div className="my-8 flex flex-col items-center justify-center">
+                  <div className="relative flex h-[236px] w-[236px] items-center justify-center rounded-full p-[9px]">
+                    {/* Soft breathing halo while actively focusing */}
+                    {monitor.ready &&
+                      !isPaused &&
+                      activeAlert === null &&
+                      !prefersReduced && (
+                        <motion.span
+                          aria-hidden="true"
+                          animate={{
+                            scale: [1, 1.055, 1],
+                            opacity: [0.16, 0.36, 0.16],
+                          }}
+                          transition={{
+                            duration: 4.2,
+                            repeat: Infinity,
+                            ease: "easeInOut",
+                          }}
+                          className="pointer-events-none absolute -inset-2.5 rounded-full border-2 border-[#FFF238]/65"
+                        />
+                      )}
 
-                  {/* Camera connected indicator */}
-                  <div className="absolute bottom-3 left-3.5 inline-flex items-center gap-1.5 text-[9.5px] font-medium text-white">
-                    <span className="inline-flex h-[8px] w-[8px] items-center justify-center rounded-full bg-[#FFF238]">
-                      <span
-                        className={`h-[4px] w-[4px] rounded-full ${
-                          cameraConnected ? "bg-[#FF5A36]" : "bg-gray-500"
-                        }`}
+                    {/* Animated SVG Progress Ring */}
+                    <svg
+                      className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
+                      viewBox="0 0 236 236"
+                    >
+                      {/* Base Track Ring */}
+                      <circle
+                        cx="118"
+                        cy="118"
+                        r={ringRadius}
+                        fill="none"
+                        stroke="#684FA1"
+                        strokeWidth="9"
                       />
-                    </span>
+                      {/* Yellow Progress Ring that grows as time elapses */}
+                      <circle
+                        cx="118"
+                        cy="118"
+                        r={ringRadius}
+                        fill="none"
+                        stroke="#FFF238"
+                        strokeWidth="9"
+                        strokeDasharray={ringCircumference}
+                        strokeDashoffset={strokeDashoffset}
+                        strokeLinecap="butt"
+                        className="transition-[stroke-dashoffset] duration-1000 ease-linear"
+                      />
+                    </svg>
+
+                    {/* Initial Top Yellow Tick (so even at 0s elapsed the yellow start mark is visible) */}
+                    <span className="pointer-events-none absolute top-0 left-1/2 h-[9px] w-[6px] -translate-x-1/2 bg-[#FFF238]" />
+
+                    {/* White Inner Circle */}
+                    <div className="relative z-10 flex h-full w-full flex-col items-center justify-center rounded-full bg-white text-center">
+                      <span className="text-[9.5px] font-semibold tracking-[0.06em] text-[#8F82AA] uppercase">
+                        TIME TO FOCUS
+                      </span>
+                      <strong className="my-2 text-[44px] font-extrabold leading-none tracking-tight text-[#4D3382] tabular-nums">
+                        {formattedMinutes} : {formattedSeconds}
+                      </strong>
+                      <span className="text-[10px] font-medium text-[#8F82AA]">
+                        minutes of me-time
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Pause & End Session Buttons */}
+                  <div className="mt-8 flex items-center justify-center gap-3.5">
+                    <button
+                      type="button"
+                      onClick={togglePause}
+                      disabled={!monitor.ready || isEnding}
+                      style={{
+                        color: "#5C438E",
+                        fontWeight: 700,
+                        fontSize: "11px",
+                      }}
+                      className="flex h-[38px] min-w-[92px] items-center justify-center gap-2 rounded-[10px] border-0 bg-white px-4 text-[11px] !font-bold !text-[#5C438E] shadow-xs transition-[background-color,transform] duration-150 hover:bg-[#F7F4FC] motion-safe:enabled:active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFF238]"
+                    >
+                      <span className="text-[10px] tracking-tighter">
+                        {isPaused ? "▶" : "❚❚"}
+                      </span>
+                      <span>{isPaused ? "Resume" : "Pause"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleEndSession}
+                      disabled={isEnding}
+                      style={{
+                        color: "#A34870",
+                        fontWeight: 700,
+                        fontSize: "11px",
+                      }}
+                      className="flex h-[38px] min-w-[92px] items-center justify-center rounded-[10px] border-0 bg-[#FDF0F5] px-4 text-[11px] !font-bold !text-[#A34870] shadow-xs transition-[background-color,transform] duration-150 hover:bg-[#FBE4EE] motion-safe:enabled:active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFF238]"
+                    >
+                      {isEnding ? "Ending…" : "End session"}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Card Bottom Row */}
+                <div className="flex items-center justify-between border-t border-white/20 pt-3.5 text-[10px] text-white/80">
+                  <span>{focusedMinutes} min focused</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Music size={11} />
                     <span>
-                      {cameraConnected ? "Camera connected" : "Camera not available"}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* BOTTOM RIGHT CARD: BACKGROUND CALM (MUSIC) */}
-            <section className="rounded-[20px] border border-[#EAE4F3] bg-white p-6 shadow-[0_6px_24px_rgba(45,10,115,0.06)]">
-              {/* Header Row */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[10px] bg-[#FFF238] text-[#351080]">
-                    <Sliders size={17} strokeWidth={2.2} />
-                  </div>
-                  <div>
-                    <div className="text-[12px] font-bold text-[#2A1163]">
-                      A little background calm
-                    </div>
-                    <div className="text-[10px] text-[#7B728E]">
                       {musicSource === "spotify"
-                        ? isPaused
-                          ? "Paused with session"
-                          : isSpotifyPlaying
-                            ? isMuted
-                              ? "Spotify playing · SFX muted"
-                              : "Spotify playing"
-                            : isMuted
-                              ? "Spotify ready · SFX muted"
-                              : "Spotify ready"
-                        : isMuted
-                          ? "Audio muted"
-                          : isPaused
-                            ? "Paused with session"
-                            : isMusicPlaying
-                              ? "Music is on"
-                              : "Music is paused"}
-                    </div>
-                  </div>
+                        ? isAnyMusicActive
+                          ? "Spotify on"
+                          : "Spotify ready"
+                        : isAnyMusicActive
+                          ? "Music on"
+                          : "Music off"}
+                    </span>
+                  </span>
                 </div>
+              </section>
 
-                {/* Quick Source Switcher + Volume/SFX Mute Button */}
-                <div className="flex items-center gap-2">
-                  <div
-                    role="tablist"
-                    aria-label="Music source"
-                    className="inline-flex rounded-[10px] border border-[#E5DFEE] bg-[#F4F0FC] p-[3px]"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={musicSource === "builtin"}
-                      onClick={() => handleSwitchMusicSource("builtin")}
-                      className={`relative rounded-[7px] border-0 px-2.5 py-1 text-[10px] font-bold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#351080] ${
-                        musicSource === "builtin"
-                          ? "!text-white"
-                          : "bg-transparent text-[#6C5B8D] hover:text-[#351080]"
-                      }`}
-                    >
-                      {musicSource === "builtin" && (
-                        <motion.span
-                          layoutId="focus-session-music-tab"
-                          transition={EYVA_SPRING}
-                          aria-hidden="true"
-                          className="absolute inset-0 rounded-[7px] bg-[#351080] shadow-[0_1px_2px_rgba(53,16,128,0.25)]"
-                        />
-                      )}
-                      <span className="relative z-10">Eyva Calm</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={musicSource === "spotify"}
-                      onClick={() => handleSwitchMusicSource("spotify")}
-                      className={`relative inline-flex items-center gap-1.5 rounded-[7px] border-0 px-2.5 py-1 text-[10px] font-bold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#351080] ${
-                        musicSource === "spotify"
-                          ? "!text-white"
-                          : "bg-transparent text-[#6C5B8D] hover:text-[#351080]"
-                      }`}
-                    >
-                      {musicSource === "spotify" && (
-                        <motion.span
-                          layoutId="focus-session-music-tab"
-                          transition={EYVA_SPRING}
-                          aria-hidden="true"
-                          className="absolute inset-0 rounded-[7px] bg-[#351080] shadow-[0_1px_2px_rgba(53,16,128,0.25)]"
-                        />
-                      )}
-                      <span
-                        aria-hidden="true"
-                        className="relative z-10 inline-block h-[6px] w-[6px] rounded-full bg-[#1DB954]"
-                      />
-                      <span className="relative z-10">Spotify</span>
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleToggleMute}
-                    aria-label={
-                      musicSource === "spotify"
-                        ? isMuted
-                          ? "Unmute camera alert sounds"
-                          : "Mute camera alert sounds"
-                        : isMuted
-                          ? "Unmute audio"
-                          : "Mute audio"
-                    }
-                    title={
-                      musicSource === "spotify"
-                        ? isMuted
-                          ? "Aktifkan suara status kamera"
-                          : "Bisukan suara status kamera"
-                        : isMuted
-                          ? "Unmute audio"
-                          : "Mute audio"
-                    }
-                    className="flex h-[32px] w-[32px] items-center justify-center rounded-[8px] border border-[#E5DFEE] bg-white text-[#351080] transition-[background-color,transform] duration-150 hover:bg-[#F5F1FC] motion-safe:enabled:active:scale-[0.96]"
-                  >
-                    {isMuted ? (
-                      <VolumeX size={15} strokeWidth={2} />
-                    ) : (
-                      <Volume2 size={15} strokeWidth={2} />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {musicSource === "builtin" ? (
-                <>
-                  {/* Track Player Box */}
-                  <div className="mt-4 flex items-center justify-between gap-3 rounded-[11px] border border-[#E6E2DC] bg-[#F8F7F2] px-4 py-2.5">
-                    <div className="flex min-w-0 flex-1 items-center gap-3">
-                      <Music
-                        size={16}
-                        strokeWidth={2.2}
-                        className="shrink-0 text-[#2D0A73]"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="relative inline-flex max-w-full items-center">
-                          <select
-                            aria-label="Choose focus soundtrack"
-                            value={soundtrack}
-                            onChange={(e) =>
-                              handleTrackChange(e.target.value as SoundtrackName)
-                            }
-                            style={{ fontSize: "10.5px", fontWeight: 700 }}
-                            className="max-w-full cursor-pointer appearance-none truncate bg-transparent pr-4 !text-[10.5px] !font-bold text-[#2A1163] outline-none focus-visible:underline"
-                          >
-                            {SOUNDTRACKS.map((track) => (
-                              <option key={track.name} value={track.name}>
-                                {track.name}
-                              </option>
-                            ))}
-                          </select>
-                          <ChevronDown
-                            size={11}
-                            strokeWidth={2.4}
-                            aria-hidden="true"
-                            className="pointer-events-none absolute right-0 text-[#5A5070]"
-                          />
+              {/* RIGHT COLUMN: CAMERA CARD + MUSIC CARD */}
+              <div className="flex flex-col gap-6">
+                {/* TOP RIGHT CARD: FOCUS CHECK-IN (WEBCAM) */}
+                <section className="rounded-[20px] border border-[#EAE4F3] bg-white p-6 shadow-[0_6px_24px_rgba(45,10,115,0.06)]">
+                  {/* Header Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[10px] bg-[#FFF238] text-[#351080]">
+                        <Activity size={18} strokeWidth={2.2} />
+                      </div>
+                      <div>
+                        <div className="text-[12px] font-bold text-[#2A1163]">
+                          Focus check-in
                         </div>
-                        <div className="text-[8.5px] text-[#7B728E]">
-                          {getSoundtrackSubtitle(soundtrack)}
+                        <div className="text-[10px] text-[#7B728E]">
+                          Webcam monitoring preview
                         </div>
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleToggleMusic}
-                      disabled={isPaused || isEnding}
-                      aria-label={isMusicPlaying ? "Pause music" : "Play music"}
-                      style={{ color: "#FFFFFF", fontSize: "9px", fontWeight: 700 }}
-                      className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full border-0 bg-[#2D0A73] !text-white transition-[background-color,transform] duration-150 hover:bg-[#43189E] motion-safe:enabled:active:scale-[0.96]"
-                    >
-                      {isMusicPlaying && !isPaused ? "❚❚" : "▶"}
-                    </button>
+                    {/* Live drowsiness status + Voice cue toggle */}
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        role="status"
+                        className={`inline-flex overflow-hidden rounded-[8px] px-2.5 py-1.5 text-[9px] font-bold transition-colors duration-200 ${
+                          monitor.status === "DROWSY_NEED_REST" ||
+                          monitor.status === "POSSIBLE_DROWSINESS"
+                            ? "bg-[#FDF0F5] text-[#A34870]"
+                            : "bg-[#F2ECFF] text-[#2A1163]"
+                        }`}
+                      >
+                        <AnimatePresence mode="wait" initial={false}>
+                          <motion.span
+                            key={statusLabel(
+                              monitor.status,
+                              monitor.faceDetected,
+                            )}
+                            initial={
+                              prefersReduced
+                                ? { opacity: 0 }
+                                : { opacity: 0, y: 3 }
+                            }
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={
+                              prefersReduced
+                                ? { opacity: 0 }
+                                : { opacity: 0, y: -3 }
+                            }
+                            transition={{ duration: 0.16, ease: EYVA_EASE }}
+                          >
+                            {statusLabel(monitor.status, monitor.faceDetected)}
+                          </motion.span>
+                        </AnimatePresence>
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={handleToggleVoice}
+                        aria-pressed={voiceEnabled && !isMuted}
+                        aria-label={
+                          voiceEnabled && !isMuted
+                            ? "Mute voice status cues"
+                            : "Enable voice status cues"
+                        }
+                        title={
+                          voiceEnabled && !isMuted
+                            ? "Voice cues on (click to mute voice)"
+                            : "Voice cues muted (click to enable)"
+                        }
+                        className={`inline-flex h-[27px] items-center gap-1 rounded-[8px] border px-2 text-[9px] font-bold transition-[background-color,border-color,color,transform] duration-150 motion-safe:enabled:active:scale-[0.96] ${
+                          voiceEnabled && !isMuted
+                            ? "border-[#DDD3F2] bg-[#F7F3FF] text-[#351080] hover:bg-[#EDE4FF]"
+                            : "border-[#E5DFEE] bg-white text-[#8E83A5] hover:bg-[#FAF8FF]"
+                        }`}
+                      >
+                        {voiceEnabled && !isMuted ? (
+                          <Volume2
+                            size={12}
+                            strokeWidth={2.2}
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <VolumeX
+                            size={12}
+                            strokeWidth={2.2}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>
+                          {voiceEnabled && !isMuted ? "Voice on" : "Voice off"}
+                        </span>
+                      </button>
+                    </div>
                   </div>
 
-                  {/* Purple Waveform Bars (Live WebAudio Analyser) */}
-                  <div
-                    aria-hidden="true"
-                    className="mt-4 flex h-[32px] items-center justify-center gap-[4px]"
-                  >
-                    {barHeights.map((height, idx) => (
-                      <span
-                        key={idx}
-                        style={{
-                          height: `${isMusicAudible ? height : 6}px`,
-                        }}
-                        className="w-[3px] rounded-full bg-[#9D84F6] transition-[height] duration-150 ease-out"
+                  {/* Lavender Outer Frame + Black Camera Box */}
+                  <div className="mt-4 rounded-[16px] bg-[#F2ECFF] p-4">
+                    <div className="relative h-[185px] w-full overflow-hidden rounded-[12px] bg-black">
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="h-full w-full object-cover -scale-x-100"
                       />
-                    ))}
+
+                      {/* Camera connected indicator */}
+                      <div className="absolute bottom-3 left-3.5 inline-flex items-center gap-1.5 text-[9.5px] font-medium text-white">
+                        <span className="inline-flex h-[8px] w-[8px] items-center justify-center rounded-full bg-[#FFF238]">
+                          <span
+                            className={`h-[4px] w-[4px] rounded-full ${
+                              cameraConnected ? "bg-[#FF5A36]" : "bg-gray-500"
+                            }`}
+                          />
+                        </span>
+                        <span>
+                          {cameraConnected
+                            ? "Camera connected"
+                            : "Camera not available"}
+                        </span>
+                      </div>
+                    </div>
                   </div>
-                </>
-              ) : (
-                <div className="mt-4 space-y-3">
-                  {/* Selected Spotify Strip + Mid-session Change button */}
-                  <div className="flex items-center justify-between gap-2.5 rounded-[11px] border border-[#E6E0F2] bg-[#FAF8FF] px-3.5 py-2">
-                    <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <span
-                        aria-hidden="true"
-                        className="inline-block h-[7px] w-[7px] shrink-0 rounded-full bg-[#1DB954]"
-                      />
-                      <span className="truncate text-[11px] font-bold text-[#2A1163]">
-                        {spotifyItem.title}
-                      </span>
-                      <span className="shrink-0 rounded-full bg-[#EFE9FF] px-2 py-0.5 text-[9px] font-semibold text-[#5C3D99]">
-                        {spotifyTypeLabel(spotifyItem.type)}
-                      </span>
+                </section>
+
+                {/* BOTTOM RIGHT CARD: BACKGROUND CALM (MUSIC) */}
+                <section className="rounded-[20px] border border-[#EAE4F3] bg-white p-6 shadow-[0_6px_24px_rgba(45,10,115,0.06)]">
+                  {/* Header Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[10px] bg-[#FFF238] text-[#351080]">
+                        <Sliders size={17} strokeWidth={2.2} />
+                      </div>
+                      <div>
+                        <div className="text-[12px] font-bold text-[#2A1163]">
+                          A little background calm
+                        </div>
+                        <div className="text-[10px] text-[#7B728E]">
+                          {musicSource === "spotify"
+                            ? isPaused
+                              ? "Paused with session"
+                              : isSpotifyPlaying
+                                ? isMuted
+                                  ? "Spotify playing · SFX muted"
+                                  : "Spotify playing"
+                                : isMuted
+                                  ? "Spotify ready · SFX muted"
+                                  : "Spotify ready"
+                            : isMuted
+                              ? "Audio muted"
+                              : isPaused
+                                ? "Paused with session"
+                                : isMusicPlaying
+                                  ? "Music is on"
+                                  : "Music is paused"}
+                        </div>
+                      </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setShowSpotifyPicker((prev) => !prev)}
-                      aria-expanded={showSpotifyPicker}
-                      className="shrink-0 rounded-[7px] border border-[#DDD3F2] bg-white px-2.5 py-1 text-[10px] font-bold text-[#351080] transition-[background-color,border-color,transform] duration-150 hover:border-[#C5B5E8] hover:bg-[#F2ECFF] motion-safe:enabled:active:scale-[0.96]"
-                    >
-                      {showSpotifyPicker ? "Close" : "Change"}
-                    </button>
+                    {/* Quick Source Switcher + Volume/SFX Mute Button */}
+                    <div className="flex items-center gap-2">
+                      <div
+                        role="tablist"
+                        aria-label="Music source"
+                        className="inline-flex rounded-[10px] border border-[#E5DFEE] bg-[#F4F0FC] p-[3px]"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={musicSource === "builtin"}
+                          onClick={() => handleSwitchMusicSource("builtin")}
+                          className={`relative rounded-[7px] border-0 px-2.5 py-1 text-[10px] font-bold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#351080] ${
+                            musicSource === "builtin"
+                              ? "!text-white"
+                              : "bg-transparent text-[#6C5B8D] hover:text-[#351080]"
+                          }`}
+                        >
+                          {musicSource === "builtin" && (
+                            <motion.span
+                              layoutId="focus-session-music-tab"
+                              transition={EYVA_SPRING}
+                              aria-hidden="true"
+                              className="absolute inset-0 rounded-[7px] bg-[#351080] shadow-[0_1px_2px_rgba(53,16,128,0.25)]"
+                            />
+                          )}
+                          <span className="relative z-10">Eyva Calm</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={musicSource === "spotify"}
+                          onClick={() => handleSwitchMusicSource("spotify")}
+                          className={`relative inline-flex items-center gap-1.5 rounded-[7px] border-0 px-2.5 py-1 text-[10px] font-bold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#351080] ${
+                            musicSource === "spotify"
+                              ? "!text-white"
+                              : "bg-transparent text-[#6C5B8D] hover:text-[#351080]"
+                          }`}
+                        >
+                          {musicSource === "spotify" && (
+                            <motion.span
+                              layoutId="focus-session-music-tab"
+                              transition={EYVA_SPRING}
+                              aria-hidden="true"
+                              className="absolute inset-0 rounded-[7px] bg-[#351080] shadow-[0_1px_2px_rgba(53,16,128,0.25)]"
+                            />
+                          )}
+                          <span
+                            aria-hidden="true"
+                            className="relative z-10 inline-block h-[6px] w-[6px] rounded-full bg-[#1DB954]"
+                          />
+                          <span className="relative z-10">Spotify</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleToggleMute}
+                        aria-label={
+                          musicSource === "spotify"
+                            ? isMuted
+                              ? "Unmute camera alert sounds"
+                              : "Mute camera alert sounds"
+                            : isMuted
+                              ? "Unmute audio"
+                              : "Mute audio"
+                        }
+                        title={
+                          musicSource === "spotify"
+                            ? isMuted
+                              ? "Aktifkan suara status kamera"
+                              : "Bisukan suara status kamera"
+                            : isMuted
+                              ? "Unmute audio"
+                              : "Mute audio"
+                        }
+                        className="flex h-[32px] w-[32px] items-center justify-center rounded-[8px] border border-[#E5DFEE] bg-white text-[#351080] transition-[background-color,transform] duration-150 hover:bg-[#F5F1FC] motion-safe:enabled:active:scale-[0.96]"
+                      >
+                        {isMuted ? (
+                          <VolumeX size={15} strokeWidth={2} />
+                        ) : (
+                          <Volume2 size={15} strokeWidth={2} />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
-                  {/* Mid-session Spotify Picker (does not reset timer/session) */}
-                  <AnimatePresence initial={false}>
-                    {showSpotifyPicker && (
-                      <motion.div
-                        initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -6 }}
-                        transition={{ duration: 0.2, ease: EYVA_EASE }}
-                        className="rounded-[12px] border border-[#EAE4F3] bg-[#FDFCFE] p-3"
-                      >
-                        <SpotifyPicker
-                          compact
-                          selected={spotifyItem}
-                          onSelect={handleSelectSpotifyItem}
-                        />
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
+                  {musicSource === "builtin" ? (
+                    <>
+                      {/* Track Player Box */}
+                      <div className="mt-4 flex items-center justify-between gap-3 rounded-[11px] border border-[#E6E2DC] bg-[#F8F7F2] px-4 py-2.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <Music
+                            size={16}
+                            strokeWidth={2.2}
+                            className="shrink-0 text-[#2D0A73]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="relative inline-flex max-w-full items-center">
+                              <select
+                                aria-label="Choose focus soundtrack"
+                                value={soundtrack}
+                                onChange={(e) =>
+                                  handleTrackChange(
+                                    e.target.value as SoundtrackName,
+                                  )
+                                }
+                                style={{ fontSize: "10.5px", fontWeight: 700 }}
+                                className="max-w-full cursor-pointer appearance-none truncate bg-transparent pr-4 !text-[10.5px] !font-bold text-[#2A1163] outline-none focus-visible:underline"
+                              >
+                                {SOUNDTRACKS.map((track) => (
+                                  <option key={track.name} value={track.name}>
+                                    {track.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <ChevronDown
+                                size={11}
+                                strokeWidth={2.4}
+                                aria-hidden="true"
+                                className="pointer-events-none absolute right-0 text-[#5A5070]"
+                              />
+                            </div>
+                            <div className="text-[8.5px] text-[#7B728E]">
+                              {getSoundtrackSubtitle(soundtrack)}
+                            </div>
+                          </div>
+                        </div>
 
-                  {/* Spotify Embed Player (IFrame API + fallback iframe) */}
-                  <SpotifyEmbedPlayer
-                    ref={spotifyPlayerRef}
-                    item={spotifyItem}
-                    paused={shouldPauseSpotify}
-                    onPlaybackChange={setIsSpotifyPlaying}
-                  />
-                </div>
-              )}
-            </section>
-          </div>
-        </div>
+                        <button
+                          type="button"
+                          onClick={handleToggleMusic}
+                          disabled={isPaused || isEnding}
+                          aria-label={
+                            isMusicPlaying ? "Pause music" : "Play music"
+                          }
+                          style={{
+                            color: "#FFFFFF",
+                            fontSize: "9px",
+                            fontWeight: 700,
+                          }}
+                          className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full border-0 bg-[#2D0A73] !text-white transition-[background-color,transform] duration-150 hover:bg-[#43189E] motion-safe:enabled:active:scale-[0.96]"
+                        >
+                          {isMusicPlaying && !isPaused ? "❚❚" : "▶"}
+                        </button>
+                      </div>
+
+                      {/* Purple Waveform Bars (Live WebAudio Analyser) */}
+                      <div
+                        aria-hidden="true"
+                        className="mt-4 flex h-[32px] items-center justify-center gap-[4px]"
+                      >
+                        {barHeights.map((height, idx) => (
+                          <span
+                            key={idx}
+                            style={{
+                              height: `${isMusicAudible ? height : 6}px`,
+                            }}
+                            className="w-[3px] rounded-full bg-[#9D84F6] transition-[height] duration-150 ease-out"
+                          />
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="mt-4 space-y-3">
+                      {/* Selected Spotify Strip + Mid-session Change button */}
+                      <div className="flex items-center justify-between gap-2.5 rounded-[11px] border border-[#E6E0F2] bg-[#FAF8FF] px-3.5 py-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <span
+                            aria-hidden="true"
+                            className="inline-block h-[7px] w-[7px] shrink-0 rounded-full bg-[#1DB954]"
+                          />
+                          <span className="truncate text-[11px] font-bold text-[#2A1163]">
+                            {spotifyItem.title}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-[#EFE9FF] px-2 py-0.5 text-[9px] font-semibold text-[#5C3D99]">
+                            {spotifyTypeLabel(spotifyItem.type)}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setShowSpotifyPicker((prev) => !prev)}
+                          aria-expanded={showSpotifyPicker}
+                          className="shrink-0 rounded-[7px] border border-[#DDD3F2] bg-white px-2.5 py-1 text-[10px] font-bold text-[#351080] transition-[background-color,border-color,transform] duration-150 hover:border-[#C5B5E8] hover:bg-[#F2ECFF] motion-safe:enabled:active:scale-[0.96]"
+                        >
+                          {showSpotifyPicker ? "Close" : "Change"}
+                        </button>
+                      </div>
+
+                      {/* Mid-session Spotify Picker (does not reset timer/session) */}
+                      <AnimatePresence initial={false}>
+                        {showSpotifyPicker && (
+                          <motion.div
+                            initial={
+                              prefersReduced
+                                ? { opacity: 0 }
+                                : { opacity: 0, y: -6 }
+                            }
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={
+                              prefersReduced
+                                ? { opacity: 0 }
+                                : { opacity: 0, y: -6 }
+                            }
+                            transition={{ duration: 0.2, ease: EYVA_EASE }}
+                            className="rounded-[12px] border border-[#EAE4F3] bg-[#FDFCFE] p-3"
+                          >
+                            <SpotifyPicker
+                              compact
+                              selected={spotifyItem}
+                              onSelect={handleSelectSpotifyItem}
+                            />
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+
+                      {/* Spotify Embed Player (IFrame API + fallback iframe) */}
+                      <SpotifyEmbedPlayer
+                        ref={spotifyPlayerRef}
+                        item={spotifyItem}
+                        paused={shouldPauseSpotify}
+                        onPlaybackChange={setIsSpotifyPlaying}
+                      />
+                    </div>
+                  )}
+                </section>
+              </div>
+            </div>
           </>
         )}
       </div>
@@ -1419,7 +1502,11 @@ export default function FocusSessionPage() {
 
               {/* Yellow Reminder Banner */}
               <div className="mt-5 flex items-center gap-2.5 rounded-[10px] bg-[#FFF566] px-3.5 py-2.5 text-[9.5px] font-medium text-[#4D387A]">
-                <Sprout size={14} strokeWidth={2} className="shrink-0 text-[#4D387A]" />
+                <Sprout
+                  size={14}
+                  strokeWidth={2}
+                  className="shrink-0 text-[#4D387A]"
+                />
                 <span>
                   You&apos;re still in your session. This is just a friendly
                   reminder.
@@ -1430,6 +1517,7 @@ export default function FocusSessionPage() {
               <button
                 type="button"
                 onClick={async () => {
+                  stopAlertLoop();
                   stopVoice();
                   void unlockAudio();
                   await monitor.acknowledge();
