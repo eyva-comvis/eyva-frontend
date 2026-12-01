@@ -141,6 +141,9 @@ export default function HomePage() {
   const [customMinutes, setCustomMinutes] = useState("");
   const [presetMinutes, setPresetMinutes] = useState("");
   const [focusTimeError, setFocusTimeError] = useState("");
+  const [customBreakMinutes, setCustomBreakMinutes] = useState("");
+  const [presetBreakMinutes, setPresetBreakMinutes] = useState("5");
+  const [breakTimeError, setBreakTimeError] = useState("");
   const [soundtrack, setSoundtrack] = useState<SoundtrackName>("Soft Piano");
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [musicSource, setMusicSource] = useState<MusicSource>("builtin");
@@ -299,6 +302,25 @@ export default function HomePage() {
       setFocusTimeError("");
     }
 
+    const breakDuration = (customBreakMinutes || presetBreakMinutes).trim();
+    const numericBreakDuration = Number(breakDuration);
+
+    if (
+      !breakDuration ||
+      Number.isNaN(numericBreakDuration) ||
+      numericBreakDuration <= 0
+    ) {
+      setBreakTimeError(
+        "Please type in minutes or choose a preset break time first.",
+      );
+      hasError = true;
+    } else if (numericBreakDuration < 1 || numericBreakDuration > 60) {
+      setBreakTimeError("Break time must be between 1 and 60 minutes.");
+      hasError = true;
+    } else {
+      setBreakTimeError("");
+    }
+
     if (hasError) {
       return;
     }
@@ -317,6 +339,7 @@ export default function HomePage() {
       JSON.stringify({
         title: cleanTitle,
         durationMinutes: numericDuration,
+        breakDurationMinutes: numericBreakDuration,
         soundtrack,
         musicEnabled,
         musicSource,
@@ -474,7 +497,11 @@ export default function HomePage() {
                       Study sessions
                     </span>
                     <strong className="my-1.5 text-[25px] font-bold tracking-tight text-white tabular-nums">
-                      {stats ? <AnimatedCounter value={stats.sessions} /> : "..."}
+                      {stats ? (
+                        <AnimatedCounter value={stats.sessions} />
+                      ) : (
+                        "..."
+                      )}
                     </strong>
                     <span className="text-[12px] text-white/85">This week</span>
                   </div>
@@ -547,7 +574,11 @@ export default function HomePage() {
 
                 <div className="min-w-0 flex-1">
                   <div className="m-0 text-[11.5px] font-bold leading-snug text-[#2D0A73]">
-                    {stats?.recent ? stats.recent.title : stats ? "No sessions yet" : "Loading…"}
+                    {stats?.recent
+                      ? stats.recent.title
+                      : stats
+                        ? "No sessions yet"
+                        : "Loading…"}
                   </div>
                   <p className="m-0 mt-0.5 text-[10.5px] text-[#7B728E]">
                     {stats?.recent
@@ -605,7 +636,9 @@ export default function HomePage() {
                   }
                   transition={EYVA_SPRING}
                   className={`relative max-h-[calc(100vh-3rem)] w-full overflow-y-auto overscroll-contain rounded-[20px] bg-[#FFFEF9] p-7 shadow-[0_20px_60px_rgba(42,17,99,0.22)] transition-[max-width] duration-150 ${
-                    musicSource === "spotify" ? "max-w-[460px]" : "max-w-[395px]"
+                    musicSource === "spotify"
+                      ? "max-w-[460px]"
+                      : "max-w-[395px]"
                   }`}
                 >
                   {/* Close Button */}
@@ -643,7 +676,8 @@ export default function HomePage() {
                     Let&apos;s set your focus
                   </h2>
                   <p className="m-0 mt-1 text-[10.5px] text-[#7B728E]">
-                    Choose what you&apos;re working on and make this session yours
+                    Choose what you&apos;re working on and make this session
+                    yours
                   </p>
 
                   {/* What are we working on? */}
@@ -712,6 +746,10 @@ export default function HomePage() {
                         />
                       </div>
 
+                      <span className="text-[10.5px] font-medium text-[#7B728E]">
+                        or
+                      </span>
+
                       {/* Choose dropdown box */}
                       <div
                         className={`relative flex h-[40px] w-[86px] items-center rounded-[9px] border bg-white transition-colors duration-150 ${
@@ -752,12 +790,91 @@ export default function HomePage() {
                     )}
                   </div>
 
+                  {/* Choose your break time */}
+                  <div className="mt-4">
+                    <label className="mb-1.5 block text-[11px] font-bold text-[#2A1163]">
+                      Choose your break time
+                    </label>
+                    <div className="flex items-center gap-2.5">
+                      {/* Type in Minute box */}
+                      <div
+                        className={`relative flex h-[40px] w-[92px] flex-col items-center justify-center rounded-[9px] border bg-white px-2.5 transition-colors duration-150 ${
+                          breakTimeError
+                            ? "border-[#9F3D69] ring-1 ring-[#9F3D69]/20"
+                            : "border-[#DFD9EC] focus-within:border-[#351080]"
+                        }`}
+                      >
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          aria-label="Custom break minutes"
+                          value={customBreakMinutes}
+                          onChange={(e) => {
+                            const val = e.target.value.replace(/[^0-9]/g, "");
+                            setCustomBreakMinutes(val);
+                            if (val) {
+                              setPresetBreakMinutes("");
+                              setBreakTimeError("");
+                            }
+                          }}
+                          placeholder="Type in Minute"
+                          style={{ fontSize: "9.5px" }}
+                          className="w-full border-0 border-b border-[#D6CEE8] bg-transparent pb-0.5 text-center !text-[9.5px] text-[#2A1163] tabular-nums placeholder:!text-[9.5px] placeholder:text-[#9A90AD] outline-none"
+                        />
+                      </div>
+
+                      <span className="text-[10.5px] font-medium text-[#7B728E]">
+                        or
+                      </span>
+
+                      {/* Choose dropdown box */}
+                      <div
+                        className={`relative flex h-[40px] w-[86px] items-center rounded-[9px] border bg-white transition-colors duration-150 ${
+                          breakTimeError
+                            ? "border-[#9F3D69] ring-1 ring-[#9F3D69]/20"
+                            : "border-[#DFD9EC] focus-within:border-[#351080]"
+                        }`}
+                      >
+                        <select
+                          value={presetBreakMinutes}
+                          onChange={(e) => {
+                            setPresetBreakMinutes(e.target.value);
+                            if (e.target.value) {
+                              setCustomBreakMinutes("");
+                              setBreakTimeError("");
+                            }
+                          }}
+                          aria-label="Choose preset break time"
+                          style={{ fontSize: "10.5px" }}
+                          className="h-full w-full cursor-pointer appearance-none bg-transparent pr-6 pl-3 !text-[10.5px] font-medium text-[#7B728E] outline-none"
+                        >
+                          <option value="">Choose</option>
+                          <option value="3">3 min</option>
+                          <option value="5">5 min</option>
+                          <option value="10">10 min</option>
+                          <option value="15">15 min</option>
+                        </select>
+                        <ChevronDown
+                          size={12}
+                          className="pointer-events-none absolute right-2.5 text-[#7B728E]"
+                        />
+                      </div>
+                    </div>
+                    {breakTimeError && (
+                      <p className="mt-1.5 mb-0 text-[10px] font-semibold text-[#9F3D69]">
+                        {breakTimeError}
+                      </p>
+                    )}
+                  </div>
+
                   {/* Focus soundtrack */}
                   <div className="mt-4">
                     <div className="mb-1.5 flex items-center justify-between gap-2">
                       <label
                         htmlFor={
-                          musicSource === "builtin" ? "focus-soundtrack" : undefined
+                          musicSource === "builtin"
+                            ? "focus-soundtrack"
+                            : undefined
                         }
                         className="block text-[11px] font-bold text-[#2A1163]"
                       >
@@ -828,7 +945,7 @@ export default function HomePage() {
                               value={soundtrack}
                               onChange={(e) =>
                                 handleBuiltinSoundtrackChange(
-                                  e.target.value as SoundtrackName
+                                  e.target.value as SoundtrackName,
                                 )
                               }
                               style={{ fontSize: "11px" }}
@@ -857,7 +974,11 @@ export default function HomePage() {
                             }
                             style={
                               isPreviewingBuiltin
-                                ? { color: "#FFFFFF", fontWeight: 700, fontSize: "10.5px" }
+                                ? {
+                                    color: "#FFFFFF",
+                                    fontWeight: 700,
+                                    fontSize: "10.5px",
+                                  }
                                 : undefined
                             }
                             className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-[9px] px-3 text-[10.5px] font-bold transition-[background-color,border-color,color,transform] duration-150 motion-safe:enabled:active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#351080] ${
@@ -868,12 +989,20 @@ export default function HomePage() {
                           >
                             {isPreviewingBuiltin ? (
                               <>
-                                <Square size={10} fill="currentColor" aria-hidden="true" />
+                                <Square
+                                  size={10}
+                                  fill="currentColor"
+                                  aria-hidden="true"
+                                />
                                 <span>Stop</span>
                               </>
                             ) : (
                               <>
-                                <Play size={10} fill="currentColor" aria-hidden="true" />
+                                <Play
+                                  size={10}
+                                  fill="currentColor"
+                                  aria-hidden="true"
+                                />
                                 <span>Preview</span>
                               </>
                             )}
@@ -892,9 +1021,13 @@ export default function HomePage() {
                             {previewBars.map((h, idx) => (
                               <span
                                 key={idx}
-                                style={{ height: `${isPreviewingBuiltin ? h : 4}px` }}
+                                style={{
+                                  height: `${isPreviewingBuiltin ? h : 4}px`,
+                                }}
                                 className={`w-[2.5px] rounded-full transition-[height,background-color] duration-150 ${
-                                  isPreviewingBuiltin ? "bg-[#351080]" : "bg-[#D8CEEC]"
+                                  isPreviewingBuiltin
+                                    ? "bg-[#351080]"
+                                    : "bg-[#D8CEEC]"
                                 }`}
                               />
                             ))}
@@ -939,7 +1072,9 @@ export default function HomePage() {
                     >
                       <span
                         className={`inline-block h-[13px] w-[13px] transform rounded-full bg-white transition-transform ${
-                          musicEnabled ? "translate-x-[17px]" : "translate-x-[3px]"
+                          musicEnabled
+                            ? "translate-x-[17px]"
+                            : "translate-x-[3px]"
                         }`}
                       />
                     </button>
@@ -1030,16 +1165,17 @@ export default function HomePage() {
                   <p className="m-0 mt-2 text-[10.5px] leading-[1.6] text-[#7B728E]">
                     Eyva needs camera access for the focus check-in feature.
                     <br />
-                    The camera will be active during this session. The drowsiness
-                    detection will analyze visual cues to identify possible signs
-                    of sleepiness and provide timely break reminders.
+                    The camera will be active during this session. The
+                    drowsiness detection will analyze visual cues to identify
+                    possible signs of sleepiness and provide timely break
+                    reminders.
                   </p>
 
                   {/* Lavender Info Box */}
                   <div className="mt-4 rounded-[10px] bg-[#F2ECFF] px-3.5 py-3 text-center text-[9.5px] leading-[1.55] text-[#6B5794]">
-                    Your browser may show its own permission popup after you choose
-                    &ldquo;Allow camera &amp; start&rdquo;. You can choose not to
-                    continue if you prefer
+                    Your browser may show its own permission popup after you
+                    choose &ldquo;Allow camera &amp; start&rdquo;. You can
+                    choose not to continue if you prefer
                   </div>
 
                   {/* Allow camera & start button */}
